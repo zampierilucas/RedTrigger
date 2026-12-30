@@ -11,7 +11,7 @@ Android app for Nubia Red Magic phones that enables shoulder triggers (SAR capac
 - **TriggerManager** - reads/writes Android Global Settings (`nubia_game_scene`, `nubia_game_mode`, `cc_game_mis_operate`) to enable/disable triggers
 - **TriggerService** - foreground service with ContentObservers that watches for system resets and re-applies settings. Also starts the Shizuku input reader
 - **InputReader** - manages the Shizuku UserService lifecycle. Runs in the app process, communicates with InputService via AIDL
-- **InputService** - Shizuku UserService that runs in Shizuku's process (uid 2000/shell). Reads `/dev/input/eventX` via `getevent`, detects F7/F8 key events, and optionally injects remapped key events
+- **InputService** - Shizuku UserService that runs in Shizuku's process (uid 2000/shell). Reads `/dev/input/eventX` directly, detects F7/F8 key events, and optionally injects remapped key events
 - **TriggerInputMethod** - lightweight IME that intercepts F7/F8 via the input method dispatch chain
 - **TriggerAccessibilityService** - accessibility service that intercepts F7/F8 via `onKeyEvent()`
 - **BootReceiver** - re-enables triggers on device boot
@@ -22,7 +22,7 @@ Android app for Nubia Red Magic phones that enables shoulder triggers (SAR capac
 - `nubia_game_scene=1` activates SAR sensors without full game mode
 - `virtual_game_key` is NOT set - it launches Game Space which hijacks the home launcher
 - `cc_game_mis_operate=0` prevents gesture blocking
-- The Nubia game service intercepts F7/F8 and converts them to screen taps. Three capture methods exist to work around this: Shizuku (getevent), IME, and Accessibility Service
+- The Nubia game service intercepts F7/F8 and converts them to screen taps. Three capture methods exist to work around this: Shizuku (/dev/input), IME, and Accessibility Service
 - Key injection (`input keyevent`) remaps F7/F8 to BUTTON_L1/R1 so apps like KeyMapper can see them
 - InputService runs in a separate process (Shizuku's), so state changes must go through AIDL, not local fields
 
@@ -35,7 +35,7 @@ Android app for Nubia Red Magic phones that enables shoulder triggers (SAR capac
 
 Stored in `RedTriggerPrefs` SharedPreferences:
 - `auto_enable_on_boot` - re-enable triggers after reboot
-- `capture_shizuku` - enable/disable Shizuku getevent reader
+- `capture_shizuku` - enable/disable Shizuku input reader
 - `capture_inject` - enable/disable key injection
 - `capture_ime` - enable/disable IME capture
 - `capture_a11y` - enable/disable accessibility capture
