@@ -3,9 +3,16 @@ package com.redtrigger
 import android.util.Log
 import java.io.BufferedReader
 import java.io.BufferedWriter
+import java.io.DataInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.concurrent.thread
+import kotlin.system.exitProcess
 
 /**
  * Shizuku UserService that reads /dev/input events with shell permissions.
@@ -22,13 +29,17 @@ class InputService : IInputService.Stub() {
         private const val TAG = "InputService"
         private const val UINPUT_BINARY_PATH = "/data/local/tmp/redtrigger_uinput"
 
+        // struct input_event on 64-bit: 16-byte timeval, u16 type, u16 code, s32 value
+        private const val INPUT_EVENT_SIZE = 24
+        private const val EV_KEY = 1
+        private const val KEY_F7 = 65
+        private const val KEY_F8 = 66
+
         // Linux evdev keycodes for gamepad shoulder buttons
         private const val BTN_TL = 310
         private const val BTN_TR = 311
     }
 
-    private val readerProcesses = mutableListOf<Process>()
-    private val readerThreads = mutableListOf<Thread>()
     @Volatile private var reading = false
     @Volatile private var injectionEnabled = true
     private var activeCallback: ITriggerCallback? = null
@@ -206,7 +217,8 @@ class InputService : IInputService.Stub() {
 
         if (devicePaths.isEmpty()) {
             debugMsg("Service", "No SAR devices found, reading all input devices")
-            startReader(null, callback)
+            File("/dev/input").listFiles { f -> f.name.startsWith("event") }
+                ?.forEach { startReader(it.path, callback) }
         } else {
             debugMsg("Service", "Starting: ${devicePaths.size} devices, inject=$injectionEnabled, uinput=$uinputReady")
             for (device in devicePaths) {
@@ -215,65 +227,39 @@ class InputService : IInputService.Stub() {
         }
     }
 
-    /**
-     * Start a getevent reader. If device is null, reads all devices.
-     */
-    private fun startReader(device: String?, callback: ITriggerCallback?) {
-        val args = if (device != null) arrayOf("getevent", "-ql", device) else arrayOf("getevent", "-ql")
-        val proc = Runtime.getRuntime().exec(args)
-        readerProcesses.add(proc)
-
-        val label = device ?: "all-devices"
-        val t = thread(name = "InputService-$label") {
+    private fun startReader(device: String, callback: ITriggerCallback?) {
+        thread(name = "InputService-$device") {
             try {
-                BufferedReader(InputStreamReader(proc.inputStream)).forEachLine { line ->
-                    if (!reading) return@forEachLine
-                    if (line.contains("EV_KEY")) {
-                        parseGeteventLine(line, callback)
+                DataInputStream(FileInputStream(device)).use { input ->
+                    val event = ByteArray(INPUT_EVENT_SIZE)
+                    val fields = ByteBuffer.wrap(event).order(ByteOrder.nativeOrder())
+                    while (reading) {
+                        input.readFully(event)
+                        if (fields.getShort(16).toInt() == EV_KEY) {
+                            handleKey(fields.getShort(18).toInt(), fields.getInt(20), callback)
+                        }
                     }
                 }
-            } catch (e: Exception) {
-                if (reading) Log.e(TAG, "Error reading $label", e)
+            } catch (e: IOException) {
+                debugMsg("Service", "Reader for $device ended: ${e.message}")
             }
         }
-        readerThreads.add(t)
     }
 
-    private fun parseGeteventLine(line: String, callback: ITriggerCallback?) {
-        // Strip device path prefix (multi-device mode: "/dev/input/event4: EV_KEY ...")
-        val trimmed = if (line.contains("/dev/input/")) {
-            line.substringAfter(":").trim()
-        } else {
-            line.trim()
+    private fun handleKey(code: Int, value: Int, callback: ITriggerCallback?) {
+        if (value != 0 && value != 1) return
+        val isDown = value == 1
+
+        val keyName = when (code) {
+            KEY_F7 -> "KEY_F7"
+            KEY_F8 -> "KEY_F8"
+            else -> "KEY_0x%04x".format(code)
         }
-        if (!trimmed.contains("EV_KEY")) return
-
-        val isDown = trimmed.contains("DOWN") || trimmed.contains("value 1") || trimmed.endsWith(" 00000001")
-        val isUp = trimmed.contains("UP") || trimmed.contains("value 0") || trimmed.endsWith(" 00000000")
-        if (!isDown && !isUp) return
-
-        // Try named key first
-        var keyName = Regex("(KEY_\\w+)").find(trimmed)?.groupValues?.get(1) ?: ""
-
-        // Fallback: hex scan code (0x41=65=KEY_F7, 0x42=66=KEY_F8)
-        if (keyName.isEmpty()) {
-            val hexMatch = Regex("EV_KEY\\s+([0-9a-fA-F]{4})\\s+([0-9a-fA-F]+)").find(trimmed)
-            if (hexMatch != null) {
-                keyName = when (hexMatch.groupValues[1].toIntOrNull(16)) {
-                    65 -> "KEY_F7"
-                    66 -> "KEY_F8"
-                    else -> "KEY_0x${hexMatch.groupValues[1]}"
-                }
-            }
-        }
-
-        if (keyName.isEmpty()) keyName = "UNKNOWN"
-
         try { callback?.onRawKeyEvent(keyName, isDown) } catch (_: Exception) {}
 
-        val trigger = when (keyName) {
-            "KEY_F7" -> 0 // LEFT
-            "KEY_F8" -> 1 // RIGHT
+        val trigger = when (code) {
+            KEY_F7 -> 0 // LEFT
+            KEY_F8 -> 1 // RIGHT
             else -> return
         }
 
@@ -321,10 +307,6 @@ class InputService : IInputService.Stub() {
     override fun stopReading() {
         reading = false
         stopUinputInjector()
-        readerProcesses.forEach { try { it.destroy() } catch (_: Exception) {} }
-        readerThreads.forEach { try { it.interrupt() } catch (_: Exception) {} }
-        readerProcesses.clear()
-        readerThreads.clear()
     }
 
     override fun grantPermission(permission: String) {
@@ -339,5 +321,6 @@ class InputService : IInputService.Stub() {
 
     override fun destroy() {
         stopReading()
+        exitProcess(0)
     }
 }
